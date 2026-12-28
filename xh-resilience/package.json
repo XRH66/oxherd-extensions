@@ -1,0 +1,16 @@
+{
+  "name": "pi-xh-resilience",
+  "description": "Auto-resume after network errors, background-task stall watchdog and coalesced task wake-ups for Pi.",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

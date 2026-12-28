@@ -1,0 +1,13 @@
+{
+  "name": "pi-cua-control",
+  "description": "Session-scoped on/off switch for the dsh-cua computer-use MCP tools.",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}

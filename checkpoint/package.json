@@ -1,0 +1,17 @@
+{
+  "name": "pi-checkpoint",
+  "description": "Per-turn file checkpoints and /rewind for Pi.",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

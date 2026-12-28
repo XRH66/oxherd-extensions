@@ -1,0 +1,17 @@
+{
+  "name": "pi-fast-search",
+  "description": "Fast read-only grep and find_files tools in pure Node.js (no shell quoting issues).",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

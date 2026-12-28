@@ -1,0 +1,28 @@
+{
+  "name": "oxherd-extensions",
+  "version": "1.4.0",
+  "description": "11 extensions for the Pi coding agent, from Oxherd: task orchestration, auto-resume, permission modes, checkpoints, fast search and more.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi-extension"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XRH66/oxherd-extensions.git"
+  },
+  "homepage": "https://github.com/XRH66/oxherd-extensions#readme",
+  "pi": {
+    "extensions": [
+      "./*/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

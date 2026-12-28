@@ -1,0 +1,16 @@
+{
+  "name": "pi-xh-suggest",
+  "description": "Predicts the user's likely next message after each turn and writes it to a file for Oxherd.",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

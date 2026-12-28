@@ -1,0 +1,16 @@
+{
+  "name": "pi-xh-quota",
+  "description": "Subscription usage (5h / weekly / monthly) for Claude, ChatGPT, Copilot, Google AI Ultra, Kimi and GLM, written to a JSON snapshot.",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

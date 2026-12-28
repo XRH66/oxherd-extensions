@@ -1,0 +1,16 @@
+{
+  "name": "pi-subagent-control",
+  "description": "Session-scoped on/off switch for pi-subagents, plus a command to stop one running subagent.",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

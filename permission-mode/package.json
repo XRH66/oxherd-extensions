@@ -1,0 +1,17 @@
+{
+  "name": "pi-permission-mode",
+  "description": "Session-scoped permission modes (readonly / confirm / full) and a plan mode for Pi.",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
