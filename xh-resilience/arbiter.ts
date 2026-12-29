@@ -89,6 +89,8 @@ export interface Arbiter {
    */
   restoreFromState(ctx: any, branch: unknown[], wokenTaskIds?: Iterable<string>): void;
   finalizeRestore(branch: unknown[]): void;
+  /** Send nothing on its own until the user speaks again, as after a user abort. */
+  holdUntilUserMessage(): void;
   shutdown(): void;
   getQueueLength(): number;
   getPaused(): PausedReason;
@@ -882,6 +884,9 @@ export function createArbiter(deps: ArbiterDeps): Arbiter {
       reviewQueue(Array.isArray(branch) ? branch : []);
       suppressPersist = false;
       persist();
+    },
+    holdUntilUserMessage(): void {
+      abortedHold = true;
     },
     shutdown(): void {
       shuttingDown = true;

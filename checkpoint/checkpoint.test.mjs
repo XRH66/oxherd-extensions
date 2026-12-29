@@ -35,10 +35,11 @@ function makeDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "checkpoint-test-"));
 }
 
-function createHarness(cwd, { confirm = () => true, sessionId, storeRoot } = {}) {
+function createHarness(cwd, { confirm = () => true, sessionId, storeRoot, session, appendEntry } = {}) {
   const handlers = new Map();
   const tools = new Map();
   const commands = new Map();
+  const appended = [];
   const pi = {
     on(event, handler) {
       if (!handlers.has(event)) handlers.set(event, []);
@@ -50,11 +51,17 @@ function createHarness(cwd, { confirm = () => true, sessionId, storeRoot } = {})
     registerCommand(name, def) {
       commands.set(name, def);
     },
+    appendEntry(customType, data) {
+      appended.push({ customType, data });
+      if (appendEntry) return appendEntry(customType, data);
+      if (session) return session.appendEntry(customType, data);
+    },
   };
   checkpointExtension(pi, { storeRoot });
   const notifications = [];
   const prompts = [];
   let calls = 0;
+  const sessionManager = session?.manager ?? (sessionId ? { getSessionFile: () => "session.jsonl", getSessionId: () => sessionId } : undefined);
   const ctx = {
     cwd,
     hasUI: true,
@@ -65,7 +72,7 @@ function createHarness(cwd, { confirm = () => true, sessionId, storeRoot } = {})
         return confirm();
       },
     },
-    ...(sessionId ? { sessionManager: { getSessionFile: () => "session.jsonl", getSessionId: () => sessionId } } : {}),
+    ...(sessionManager ? { sessionManager } : {}),
   };
   async function emit(event, payload = {}, useCtx = ctx) {
     let result;
@@ -103,7 +110,71 @@ function createHarness(cwd, { confirm = () => true, sessionId, storeRoot } = {})
     await commands.get("rewind").handler(args, ctx);
     return notifications.at(-1);
   };
-  return { emit, list, restore, writeViaTool, round, rewind, ctx, notifications, prompts };
+  return { emit, list, restore, writeViaTool, round, rewind, ctx, notifications, prompts, appended };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 15));
+
+/** 只实现检查点用到的会话树查询与追加，记录带父子关系，时间按真实时钟。 */
+function createSession() {
+  const entries = [];
+  const byId = new Map();
+  let leafId = null;
+  let nextId = 1;
+  function append(entry) {
+    const full = { id: `e${nextId++}`, parentId: leafId, timestamp: new Date().toISOString(), ...entry };
+    entries.push(full);
+    byId.set(full.id, full);
+    leafId = full.id;
+    return full.id;
+  }
+  const manager = {
+    getSessionFile: () => "session.jsonl",
+    getSessionId: () => "s1",
+    getLeafId: () => leafId,
+    getEntry: (id) => byId.get(id),
+    getBranch: (fromId) => {
+      const path = [];
+      const seen = new Set();
+      let cursor = fromId ?? leafId;
+      while (cursor && !seen.has(cursor)) {
+        seen.add(cursor);
+        const entry = byId.get(cursor);
+        if (!entry) break;
+        path.push(entry);
+        cursor = entry.parentId;
+      }
+      return path.reverse();
+    },
+    getEntries: () => [...entries],
+  };
+  return {
+    manager,
+    entries,
+    appendEntry(customType, data) {
+      return append({ type: "custom", customType, data });
+    },
+    appendUser(text = "") {
+      return append({ type: "message", message: { role: "user", content: [{ type: "text", text }] } });
+    },
+    appendAssistant(text = "") {
+      return append({ type: "message", message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } });
+    },
+    moveLeaf(id) {
+      leafId = id;
+    },
+  };
+}
+
+/** 一次完整的用户轮次：检查点先建立，再写入用户消息、改文件，最后收轮。 */
+async function userRound(h, session, text, files = {}) {
+  await tick();
+  await h.emit("before_agent_start", { messageType: "user", message: { content: text } }, h.ctx);
+  const userId = session.appendUser(text);
+  for (const [name, content] of Object.entries(files)) await h.writeViaTool("write", name, content);
+  session.appendAssistant();
+  await h.emit("agent_settled", { type: "agent_settled", aborted: false }, h.ctx);
+  return userId;
 }
 
 test("门禁续跑：同一用户请求内多次 agent_end 只产生一个快照", async () => {
@@ -358,6 +429,190 @@ withDir("留底只保留还用得到的内容", async ({ dir, write }) => {
   assert.equal((await h.list()).details.count, 30);
   await h.round({ "a.txt": "x" });
   assert.ok(fs.readdirSync(path.join(storeRoot, "s1", "blobs")).length <= 31);
+});
+
+withDir("session_tree 后补一条 xh-tree-position 记录", async ({ dir, write }) => {
+  write("a.txt", "A0");
+  const h = createHarness(dir);
+  await h.emit("session_start");
+  await h.emit("before_agent_start");
+  await h.writeViaTool("write", "a.txt", "A1");
+  await h.emit("session_tree", { type: "session_tree", oldLeafId: "old", newLeafId: "new" });
+  assert.deepEqual(h.appended, [{ customType: "xh-tree-position", data: {} }]);
+  assert.equal((await h.list()).details.count, 1, "closeTurn 和 save 照旧执行");
+});
+
+withDir("session_tree 带总结记录或位置没变时不补记录", async ({ dir, write }) => {
+  write("a.txt", "A0");
+  const h = createHarness(dir);
+  await h.emit("session_start");
+  await h.emit(
+    "session_tree",
+    { type: "session_tree", oldLeafId: "old", newLeafId: "summary", summaryEntry: { id: "summary", type: "branch_summary" } },
+  );
+  await h.emit("session_tree", { type: "session_tree", oldLeafId: "old", newLeafId: "old" });
+  assert.equal(h.appended.length, 0);
+});
+
+withDir("补记录失败不影响退回", async ({ dir, read, write }) => {
+  write("a.txt", "A0");
+  let attempts = 0;
+  const h = createHarness(dir, {
+    appendEntry: () => {
+      attempts += 1;
+      throw new Error("会话文件不可写");
+    },
+  });
+  await h.emit("session_start");
+  await h.emit("before_agent_start");
+  await h.writeViaTool("write", "a.txt", "A1");
+  await h.emit("session_tree", { type: "session_tree", oldLeafId: "old", newLeafId: "new" });
+  assert.equal(attempts, 1);
+  assert.equal((await h.list()).details.count, 1);
+  await h.rewind("last");
+  assert.equal(read("a.txt"), "A0");
+});
+
+withDir("按消息回滚：本轮及后续轮次一起还原，撤销走现有流程", async ({ dir, read, write }) => {
+  write("a.txt", "A0");
+  write("b.txt", "B0");
+  const session = createSession();
+  const h = createHarness(dir, { session, storeRoot: path.join(dir, "store") });
+  await h.emit("session_start");
+  const u1 = await userRound(h, session, "第一次", { "a.txt": "A1" });
+  const u2 = await userRound(h, session, "第二次", { "b.txt": "B1" });
+  const notice = await h.rewind(`message ${u1}`);
+  assert.equal(notice.level, "info");
+  assert.match(h.prompts[0].title, /确认回滚检查点 #1/);
+  assert.match(h.prompts[0].body, /后续的 #2 一并回滚/);
+  assert.equal(read("a.txt"), "A0");
+  assert.equal(read("b.txt"), "B0");
+  assert.deepEqual((await h.list()).details.ids, []);
+  await h.rewind("undo");
+  assert.equal(read("a.txt"), "A1");
+  assert.equal(read("b.txt"), "B1");
+  assert.deepEqual((await h.list()).details.ids, [1, 2]);
+
+  const own = await h.rewind(`message ${u2}`);
+  assert.equal(own.level, "info");
+  assert.match(h.prompts[2].title, /确认回滚检查点 #2/);
+  assert.doesNotMatch(h.prompts[2].body, /后续的/);
+  assert.equal(read("a.txt"), "A1");
+  assert.equal(read("b.txt"), "B0");
+});
+
+withDir("按消息回滚：更早的消息那轮没改文件，只还原后面的轮次", async ({ dir, read, write }) => {
+  write("c.txt", "C0");
+  write("a.txt", "A0");
+  const session = createSession();
+  const h = createHarness(dir, { session, storeRoot: path.join(dir, "store") });
+  await h.emit("session_start");
+  await userRound(h, session, "先改一次", { "c.txt": "C1" });
+  const earlier = await userRound(h, session, "这轮只聊天", {});
+  await userRound(h, session, "这轮改文件", { "a.txt": "A1" });
+  assert.deepEqual((await h.list()).details.ids, [1, 3], "没改文件的轮次不占列表里的检查点");
+  const notice = await h.rewind(`message ${earlier}`);
+  assert.equal(notice.level, "info");
+  assert.match(h.prompts[0].title, /确认回滚检查点 #3/);
+  assert.match(h.prompts[0].body, /还原：a\.txt/);
+  assert.equal(read("a.txt"), "A0");
+  assert.equal(read("c.txt"), "C1", "更早之前的改动不还原");
+});
+
+withDir("按消息回滚：消息已不在当前分支上仍可还原", async ({ dir, read, write }) => {
+  write("a.txt", "A0");
+  write("b.txt", "B0");
+  const session = createSession();
+  const h = createHarness(dir, { session, storeRoot: path.join(dir, "store") });
+  await h.emit("session_start");
+  const u1 = await userRound(h, session, "第一步", { "a.txt": "A1" });
+  await userRound(h, session, "第二步", { "b.txt": "B1" });
+  const oldLeaf = session.manager.getLeafId();
+  const before = session.manager.getEntry(u1).parentId;
+  session.moveLeaf(before);
+  await h.emit("session_tree", { type: "session_tree", oldLeafId: oldLeaf, newLeafId: before });
+  assert.equal(session.manager.getBranch().some((entry) => entry.id === u1), false);
+  const notice = await h.rewind(`message ${u1}`);
+  assert.equal(notice.level, "info");
+  assert.equal(read("a.txt"), "A0");
+  assert.equal(read("b.txt"), "B0");
+});
+
+withDir("按消息回滚：一轮中途送达的消息与前一条共用快照，不部分还原", async ({ dir, read, write }) => {
+  write("a.txt", "A0");
+  write("b.txt", "B0");
+  const session = createSession();
+  const h = createHarness(dir, { session, storeRoot: path.join(dir, "store") });
+  await h.emit("session_start");
+  await tick();
+  await h.emit("before_agent_start", { messageType: "user", message: { content: "第一条" } }, h.ctx);
+  const u1 = session.appendUser("第一条");
+  session.appendAssistant("先写 a");
+  await h.writeViaTool("write", "a.txt", "A1");
+  const mid = session.appendUser("中途插话");
+  session.appendAssistant("收尾");
+  await h.emit("agent_settled", { type: "agent_settled", aborted: false }, h.ctx);
+  await userRound(h, session, "下一轮", { "b.txt": "B1" });
+  assert.deepEqual((await h.list()).details.ids, [1, 2]);
+
+  const notice = await h.rewind(`message ${mid}`);
+  assert.equal(notice.level, "warning");
+  assert.equal(notice.msg, "该消息与前一条消息共用快照，无法单独还原");
+  assert.equal(h.prompts.length, 0);
+  assert.equal(read("a.txt"), "A1");
+  assert.equal(read("b.txt"), "B1", "不拿后面的轮次来部分还原");
+
+  const owner = await h.rewind(`message ${u1}`);
+  assert.equal(owner.level, "info");
+  assert.equal(read("a.txt"), "A0");
+  assert.equal(read("b.txt"), "B0");
+});
+
+withDir("按消息回滚：旧格式检查点按时间匹配", async ({ dir, read, write }) => {
+  const storeRoot = path.join(dir, "store");
+  write("a.txt", "A0");
+  const session = createSession();
+  const h = createHarness(dir, { session, storeRoot });
+  await h.emit("session_start");
+  const earlier = await userRound(h, session, "只聊天", {});
+  const later = await userRound(h, session, "再改文件", { "a.txt": "A1" });
+  const indexPath = path.join(storeRoot, "s1", "index.json");
+  const saved = JSON.parse(fs.readFileSync(indexPath, "utf8"));
+  assert.equal(saved.turns[0].userEntryId, later);
+  assert.equal(typeof saved.turns[0].endEntryId, "string", "收轮时保存分支末尾，用来判断中途送达");
+  delete saved.turns[0].userEntryId;
+  delete saved.turns[0].endEntryId;
+  fs.writeFileSync(indexPath, JSON.stringify(saved), "utf8");
+
+  const again = createHarness(dir, { session, storeRoot });
+  await again.emit("session_start");
+  assert.deepEqual((await again.list()).details.ids, [2]);
+  const notice = await again.rewind(`message ${earlier}`);
+  assert.equal(notice.level, "info");
+  assert.equal(read("a.txt"), "A0");
+});
+
+withDir("按消息回滚：编号查不到、不是用户消息或之后没有改动时提示且不动文件", async ({ dir, read, write }) => {
+  write("a.txt", "A0");
+  const session = createSession();
+  const h = createHarness(dir, { session, storeRoot: path.join(dir, "store") });
+  await h.emit("session_start");
+  await userRound(h, session, "改文件", { "a.txt": "A1" });
+  const assistant = session.entries.find((entry) => entry.type === "message" && entry.message.role === "assistant").id;
+
+  let notice = await h.rewind("message missing-id");
+  assert.equal(notice.level, "warning");
+  assert.equal(notice.msg, "未找到该消息");
+  notice = await h.rewind(`message ${assistant}`);
+  assert.equal(notice.level, "warning");
+  assert.equal(notice.msg, "未找到该消息");
+
+  const later = await userRound(h, session, "不改文件", {});
+  notice = await h.rewind(`message ${later}`);
+  assert.equal(notice.level, "warning");
+  assert.equal(notice.msg, "该消息之后没有可还原的文件改动");
+  assert.equal(read("a.txt"), "A1");
+  assert.equal(h.prompts.length, 0);
 });
 
 test("路径换算：先认原样的名字，没有再认去掉 @、换成半角空格的", () => {

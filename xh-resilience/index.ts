@@ -224,7 +224,11 @@ export function createXhResilience(pi: ExtensionAPI, deps: ResilienceDeps = {}):
   // --- Lifecycle / user input -------------------------------------------------
 
   pi.on("session_start", async (_event, ctx) => restore(ctx));
-  pi.on("session_tree", async (_event, ctx) => restore(ctx));
+  // The user went back to rewrite something: a task started by the withdrawn message must not wake the model here.
+  pi.on("session_tree", async (event, ctx) => {
+    restore(ctx);
+    if (event.newLeafId !== event.oldLeafId) arbiter.holdUntilUserMessage();
+  });
 
   pi.on("session_shutdown", async () => {
     shuttingDown = true;

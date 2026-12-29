@@ -321,6 +321,28 @@ test("用户中止一轮后不自动发；队列留到下次用户发消息时�
   assert.equal(fake.messages.length, 0);
 });
 
+test("用户退回到更早的消息后，压着的通知不自动发；下次发消息时带上", async () => {
+  const run = async (newLeafId: string) => {
+    const { clock, fake, ctx, idle } = setup();
+    await startSession(fake, ctx);
+    await startBgRun(fake, ctx, { callId: "c-a", taskId: "t-a", name: "任务A" });
+    idle.value = false;
+    fake.emitTerminal(terminalPayload("t-a", "failed", "任务A"));
+    idle.value = true;
+    await fake.emit("agent_settled", { type: "agent_settled", aborted: true }, ctx);
+    await fake.emit("session_tree", { type: "session_tree", oldLeafId: "old", newLeafId }, ctx);
+    clock.advance(60_000);
+    return { fake, ctx };
+  };
+  const { fake, ctx } = await run("earlier");
+  assert.equal(wakeMessages(fake).length, 0, "退回后不自动发");
+  await fake.emit("input", { type: "input", text: "改好再发", source: "interactive" }, ctx);
+  const result = await fake.emit("context", { type: "context", messages: [{ role: "user", content: "改好再发" }] }, ctx);
+  assert.ok(result.messages[0].content.includes("任务A"));
+
+  assert.equal(wakeMessages((await run("old")).fake).length, 1, "位置没变时照常发");
+});
+
 test("收尾检查进行中先等它走完，再恢复发送", async () => {
   const { clock, branch, fake, ctx, root } = setup();
   await startSession(fake, ctx);

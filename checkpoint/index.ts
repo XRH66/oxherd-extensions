@@ -17,6 +17,8 @@ const MAX_UNDO = 10;
 const FILE_TOOLS = new Set(["write", "edit"]);
 const COMMAND_TOOLS = new Set(["bash", "powershell", "bg_run"]);
 const TOO_LARGE = "超过 5 MB";
+// Pi 退回或切换分支时只改内存里的叶节点；补一条空记录才能把新位置写进会话文件，后台重启后不会退回原处。
+const TREE_POSITION_ENTRY = "xh-tree-position";
 
 interface PendingChange {
   absPath: string;
@@ -64,6 +66,8 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
   let state: CheckpointState = emptyState();
   let store = new CheckpointStore(undefined);
   let current: TurnCheckpoint | null = null;
+  /** 检查点建立时分支末尾的记录编号；null 表示当时分支为空，undefined 表示没有取到。 */
+  let turnAnchorId: string | null | undefined;
   /** By tool call: every place the path may name, so usually one entry. */
   const pending = new Map<string, PendingChange[]>();
 
@@ -72,17 +76,37 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
   /** The open turn is saved too, so a crash in the middle of a turn keeps what was recorded. */
   const save = () => store.save({ ...state, turns: allTurns() }).catch(() => undefined);
 
-  function openTurn(): TurnCheckpoint {
+  function openTurn(anchorEntryId?: string | null): TurnCheckpoint {
     if (current === null) {
       state.seq += 1;
       current = { id: state.seq, createdAt: new Date().toISOString(), files: [], unsaved: [], commands: 0 };
+      turnAnchorId = anchorEntryId;
     }
     return current;
   }
 
-  function closeTurn(): void {
-    if (current && hasContent(current)) state.turns = [...state.turns, current].slice(-MAX_CHECKPOINTS);
+  function closeTurn(endEntryId?: string | null): void {
+    if (current && hasContent(current)) {
+      if (endEntryId) current.endEntryId = endEntryId;
+      state.turns = [...state.turns, current].slice(-MAX_CHECKPOINTS);
+    }
     current = null;
+    turnAnchorId = undefined;
+  }
+
+  /** 这一轮第一次记到文件改动时，从当前分支取检查点建立之后的第一条用户消息。 */
+  function captureUserEntry(turn: TurnCheckpoint, ctx: ExtensionContext): void {
+    if (turn.userEntryId !== undefined || turnAnchorId === undefined) return;
+    const branch = ctx.sessionManager?.getBranch?.();
+    if (!branch) return;
+    let from = 0;
+    if (turnAnchorId !== null) {
+      const anchorIndex = branch.findIndex((entry) => entry.id === turnAnchorId);
+      if (anchorIndex === -1) return;
+      from = anchorIndex + 1;
+    }
+    const firstUser = branch.slice(from).find((entry) => entry.type === "message" && entry.message.role === "user");
+    if (firstUser) turn.userEntryId = firstUser.id;
   }
 
   async function snapshot(absPath: string, cwd: string): Promise<PendingChange> {
@@ -98,8 +122,9 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
     return change;
   }
 
-  async function recordChange(change: PendingChange): Promise<void> {
+  async function recordChange(change: PendingChange, ctx: ExtensionContext): Promise<void> {
     const turn = openTurn();
+    captureUserEntry(turn, ctx);
     const same = (item: { relPath: string }) => item.relPath.toLowerCase() === change.relPath.toLowerCase();
     const known = turn.files.find(same);
     let reason = change.reason;
@@ -257,6 +282,32 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
     };
   }
 
+  function findUserMessage(id: string, ctx: ExtensionContext) {
+    const entry = ctx.sessionManager?.getEntry?.(id);
+    return entry?.type === "message" && entry.message.role === "user" ? entry : undefined;
+  }
+
+  /** 中途送达的消息和前一条共用一个检查点：从那一轮的末尾往回走，先碰到它，才碰到那一轮的第一条消息。 */
+  function sharesEarlierSnapshot(id: string, ctx: ExtensionContext): boolean {
+    const turns = allTurns();
+    if (turns.some((turn) => turn.userEntryId === id)) return false;
+    return turns.some((turn) => {
+      if (!turn.userEntryId) return false;
+      let cursor = turn === current ? ctx.sessionManager.getLeafId() : turn.endEntryId;
+      while (cursor && cursor !== turn.userEntryId) {
+        if (cursor === id) return true;
+        cursor = ctx.sessionManager.getEntry(cursor)?.parentId;
+      }
+      return false;
+    });
+  }
+
+  /** 这条消息那一轮的检查点；那一轮没改文件，就是它之后最早的一个。 */
+  function checkpointForMessage(entry: { id: string; timestamp: string }): TurnCheckpoint | undefined {
+    const sentAt = Date.parse(entry.timestamp);
+    return allTurns().find((turn) => turn.userEntryId === entry.id || Date.parse(turn.createdAt) > sentAt);
+  }
+
   /** Shows what will happen, asks, and does it. Returns undefined when the user says no. */
   async function run(request: Request, ctx: ExtensionContext): Promise<{ text: string; ok: boolean; result: RewindResult } | undefined> {
     const files = await planFiles(request.changes);
@@ -287,6 +338,7 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
 
   pi.on("session_start", async (_event, ctx) => {
     current = null;
+    turnAnchorId = undefined;
     pending.clear();
     const persisted = ctx.sessionManager?.getSessionFile?.() ? ctx.sessionManager.getSessionId() : undefined;
     store = new CheckpointStore(persisted && /^[\w.-]+$/.test(persisted) ? path.join(storeRoot, persisted) : undefined);
@@ -294,17 +346,26 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
     if (persisted) void removeExpired(storeRoot);
   });
   // Going back to an earlier message leaves the files as they are, so their checkpoints stay valid too.
-  pi.on("session_tree", async () => {
-    closeTurn();
+  pi.on("session_tree", async (event) => {
+    closeTurn(event.oldLeafId);
     await save();
+    // 位置没变，或者已经写了总结记录，就不用补。
+    if (event.summaryEntry || event.newLeafId === event.oldLeafId) return;
+    try {
+      pi.appendEntry(TREE_POSITION_ENTRY, {});
+    } catch {
+      // 补记录失败不能中断退回；内存里的新位置仍然有效。
+    }
   });
   // One user request = one snapshot, even when the settle gate makes the agent continue mid-request.
   // before_agent_start only reuses/creates the open turn; agent_end no longer commits.
-  pi.on("before_agent_start", async () => {
-    openTurn();
+  pi.on("before_agent_start", async (_event, ctx) => {
+    if (current === null) openTurn(ctx.sessionManager?.getLeafId?.());
   });
-  pi.on("agent_settled", async () => {
-    closeTurn();
+  pi.on("agent_settled", async (_event, ctx) => {
+    const changed = current !== null && hasContent(current);
+    closeTurn(ctx.sessionManager?.getLeafId?.());
+    if (changed) await save();
   });
 
   // Read the original bytes right before write/edit executes. Other extensions may still block the call.
@@ -323,7 +384,7 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
     return undefined;
   });
 
-  pi.on("tool_result", async (event) => {
+  pi.on("tool_result", async (event, ctx) => {
     if (COMMAND_TOOLS.has(event.toolName)) openTurn().commands += 1;
     const changes = pending.get(event.toolCallId);
     if (!changes) return undefined;
@@ -335,7 +396,7 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
         const now = await readFileState(change.absPath).catch(() => undefined);
         if (!now || now.hash === change.before) continue;
       }
-      await recordChange(change);
+      await recordChange(change, ctx);
     }
     return undefined;
   });
@@ -345,20 +406,42 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
   });
 
   pi.registerCommand("rewind", {
-    description: "查看或回滚最近轮次的文件改动：/rewind [list | last | <编号> | undo]",
+    description: "查看或回滚最近轮次的文件改动：/rewind [list | last | <编号> | message <消息编号> | undo]",
     handler: async (args, ctx) => {
-      const arg = (args ?? "").trim().toLowerCase();
+      const raw = (args ?? "").trim();
+      const arg = raw.toLowerCase();
       if (arg === "" || arg === "list") {
         ctx.ui?.notify?.(`文件检查点：\n${summarizeHistory()}`, "info");
         return;
       }
-      const all = allTurns();
-      const undo = state.undo.at(-1);
-      const target = arg === "last" ? all.at(-1) : all.find((turn) => turn.id === Number(arg.replace(/^#/, "")));
-      const request = arg === "undo" ? undo && undoRequest(undo) : target && rewindRequest(target);
-      if (!request) {
-        ctx.ui?.notify?.(arg === "undo" ? "没有可撤销的回滚。" : `未找到检查点“${arg}”，可用 /rewind list 查看编号。`, "warning");
-        return;
+      let request: Request | undefined;
+      const parts = raw.split(/\s+/);
+      if (parts[0]?.toLowerCase() === "message") {
+        const id = parts.slice(1).join(" ");
+        const entry = id ? findUserMessage(id, ctx) : undefined;
+        if (!entry) {
+          ctx.ui?.notify?.("未找到该消息", "warning");
+          return;
+        }
+        if (sharesEarlierSnapshot(id, ctx)) {
+          ctx.ui?.notify?.("该消息与前一条消息共用快照，无法单独还原", "warning");
+          return;
+        }
+        const target = checkpointForMessage(entry);
+        if (!target) {
+          ctx.ui?.notify?.("该消息之后没有可还原的文件改动", "warning");
+          return;
+        }
+        request = rewindRequest(target);
+      } else {
+        const all = allTurns();
+        const undo = state.undo.at(-1);
+        const target = arg === "last" ? all.at(-1) : all.find((turn) => turn.id === Number(arg.replace(/^#/, "")));
+        request = arg === "undo" ? undo && undoRequest(undo) : target && rewindRequest(target);
+        if (!request) {
+          ctx.ui?.notify?.(arg === "undo" ? "没有可撤销的回滚。" : `未找到检查点“${arg}”，可用 /rewind list 查看编号。`, "warning");
+          return;
+        }
       }
       if (!ctx.hasUI || typeof ctx.ui?.confirm !== "function") return;
       const outcome = await run(request, ctx);

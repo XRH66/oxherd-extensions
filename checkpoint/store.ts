@@ -26,6 +26,10 @@ export interface TurnCheckpoint {
   unsaved: { relPath: string; reason: string }[];
   /** Shell commands run in the turn; their file changes are never recorded. */
   commands: number;
+  /** 这一轮第一条用户消息的编号；以前存下的没有。 */
+  userEntryId?: string;
+  /** 这一轮最后一条记录的编号，用来认出中途送达的消息；以前存下的没有。 */
+  endEntryId?: string;
 }
 
 export interface UndoEntry {

@@ -24,11 +24,11 @@ export default function subagentControlExtension(pi: ExtensionAPI, options?: Ses
       entryType: "xh_subagent_toggle",
       statusKey: "xh_subagents",
       command: "subagent-toggle",
-      description: "开启或关闭子智能体协作（含派出新会话），同时作为新会话的默认",
-      label: "子智能体协作",
+      description: "开启或关闭智能体团队（含派出新会话），同时作为新会话的默认",
+      label: "智能体团队",
       matches: isSubagentTool,
       blockReason:
-        "用户已关闭【子智能体协作】开关，已拦截派出子智能体或新会话。请在当前会话直接完成任务，或提示用户开启底部模型菜单中的「子智能体协作」。",
+        "用户已关闭【智能体团队】开关，已拦截派出子智能体或新会话。请在当前会话直接完成任务，或提示用户开启底部模型菜单中的「智能体团队」。",
     },
     options,
   );

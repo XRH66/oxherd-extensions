@@ -1,6 +1,6 @@
 {
   "name": "oxherd-extensions",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "11 extensions for the Pi coding agent, from Oxherd: task orchestration, auto-resume, permission modes, checkpoints, fast search and more.",
   "license": "MIT",
   "type": "module",
