@@ -85,7 +85,10 @@ export function touched(attached: Attached[], toolName: string, input: Record<st
 /** Commands that would end the program by force. Unsaved work would be lost, so nobody may run them while it is attached. */
 export function killed(attached: Attached[], command: string): Attached | undefined {
   if (!/\b(taskkill|stop-process|spps|pskill|pkill|killall|kill)\b/i.test(command)) return undefined;
+  // 通配写法：Stop-Process -Name Photo* 也会结束 Photoshop
+  const prefixes = [...command.matchAll(/([\w.-]{3,})\*/g)].map((found) => found[1].toLowerCase());
   return attached.find((item) => {
+    if (prefixes.some((prefix) => item.program?.toLowerCase().startsWith(prefix))) return true;
     const name = item.program?.replace(/\.exe$/i, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return (name !== undefined && new RegExp(`\\b${name}(\\.exe)?\\b`, "i").test(command)) || (item.pid !== null && new RegExp(`\\b${item.pid}\\b`).test(command));
   });

@@ -2,10 +2,12 @@
 // One snapshot per user request (gate continuations), aborted turns commit at agent_settled.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { registerHooks } from "node:module";
+import { pathToFileURL } from "node:url";
 
 const typeboxSource = `
 const leaf = (kind, extra = {}) => ({ kind, ...extra });
@@ -20,10 +22,30 @@ export const Type = {
   Boolean: (opts) => leaf("boolean", opts),
 };
 `;
+/** Pi is installed globally, not as a local dependency; use the real package so tests do not invent a diff. */
+function findPiEntry() {
+  const roots = [process.env.APPDATA && path.join(process.env.APPDATA, "npm", "node_modules")];
+  try {
+    roots.push(execSync("npm root -g", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
+  } catch {}
+  for (const root of roots) {
+    const entry = root && path.join(root, "@earendil-works", "pi-coding-agent", "dist", "index.js");
+    if (entry && fs.existsSync(entry)) return entry;
+  }
+  return null;
+}
+const piEntry = findPiEntry();
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "typebox") {
+    if (specifier === "typebox" && !context.parentURL?.includes("node_modules")) {
       return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(typeboxSource) };
+    }
+    if (specifier === "@earendil-works/pi-coding-agent" && piEntry) {
+      try {
+        return nextResolve(specifier, context);
+      } catch {
+        return { shortCircuit: true, url: pathToFileURL(piEntry).href };
+      }
     }
     return nextResolve(specifier, context);
   },
@@ -93,12 +115,14 @@ function createHarness(cwd, { confirm = () => true, sessionId, storeRoot, sessio
     return tool.execute("restore", { checkpointId }, undefined, () => {}, useCtx);
   }
   /** outcome: "ok" writes the file, "fail" runs without changing it, "blocked" never runs. */
-  async function writeViaTool(toolName, relPath, newContent, outcome = "ok") {
+  async function writeViaTool(toolName, relPath, newContent, outcome = "ok", details) {
     const toolCallId = `call-${(calls += 1)}`;
     await emit("tool_call", { toolName, toolCallId, input: { path: relPath } }, ctx);
     if (outcome === "ok") fs.writeFileSync(path.resolve(cwd, relPath), newContent, "utf8");
-    if (outcome !== "blocked") await emit("tool_result", { toolName, toolCallId, isError: outcome !== "ok" }, ctx);
+    let result;
+    if (outcome !== "blocked") result = await emit("tool_result", { toolName, toolCallId, isError: outcome !== "ok", details }, ctx);
     await emit("tool_execution_end", { toolName, toolCallId, isError: outcome !== "ok" }, ctx);
+    return result;
   }
   /** One user request that writes the given files. */
   async function round(files) {
@@ -293,6 +317,65 @@ withDir("写到一半失败的文件照样能回滚", async ({ dir, read, write 
   await h.emit("agent_settled");
   await h.rewind("last");
   assert.equal(read("a.txt"), "A0");
+});
+
+withDir("write 成功返回行数：新文件按空内容算，原样写入为 0/0", async ({ dir }) => {
+  const h = createHarness(dir);
+  const fresh = await h.writeViaTool("write", "new.txt", "a\nb\n");
+  assert.deepEqual(fresh.details, { lineStats: { added: 2, removed: 0 } });
+  const same = await h.writeViaTool("write", "new.txt", "a\nb\n");
+  assert.deepEqual(same.details, { lineStats: { added: 0, removed: 0 } });
+});
+
+withDir("write 覆盖时内容行以 -- 或 ++ 开头也照常计数", async ({ dir, write }) => {
+  write("flags.txt", "one\n--old\nthree\n");
+  const h = createHarness(dir);
+  const result = await h.writeViaTool("write", "flags.txt", "one\n--new\nthree\n++plus\n");
+  assert.deepEqual(result.details, { lineStats: { added: 2, removed: 1 } });
+});
+
+withDir("二进制或超过 1 MB 时不给行数", async ({ dir, write }) => {
+  const big = "x\n".repeat(600_000);
+  write("old.bin", Buffer.from("old\0bin"));
+  write("big.txt", big);
+  const h = createHarness(dir);
+  for (const [file, content] of [["new.bin", Buffer.from("new\0bin")], ["old.bin", "text\n"], ["new-big.txt", big], ["big.txt", "small\n"]]) {
+    assert.equal(await h.writeViaTool("write", file, content), undefined, file);
+  }
+});
+
+withDir("改动行太多就不算，免得卡住会话服务；大文件里只改几行、新建大文件照常算", async ({ dir, write }) => {
+  const lines = (mark, from = 0) => Array.from({ length: 5000 }, (_, i) => (i >= from ? mark : "") + "line " + i + "\n").join("");
+  write("all.txt", lines("old "));
+  write("few.txt", lines(""));
+  const h = createHarness(dir);
+  assert.equal(await h.writeViaTool("write", "all.txt", lines("new ")), undefined);
+  assert.deepEqual((await h.writeViaTool("write", "few.txt", lines("x", 4990))).details, { lineStats: { added: 10, removed: 10 } });
+  assert.deepEqual((await h.writeViaTool("write", "fresh.txt", lines(""))).details, { lineStats: { added: 5000, removed: 0 } });
+});
+
+withDir("write 保留原有 details；edit 和失败的 write 原样返回", async ({ dir, write }) => {
+  write("a.txt", "old\n");
+  write("b.txt", "old\n");
+  const h = createHarness(dir);
+  const original = { patch: "keep", extra: { ok: true } };
+  const result = await h.writeViaTool("write", "a.txt", "new\n", "ok", original);
+  assert.deepEqual(result.details, { patch: "keep", extra: { ok: true }, lineStats: { added: 1, removed: 1 } });
+  assert.deepEqual(original, { patch: "keep", extra: { ok: true } });
+  assert.equal(await h.writeViaTool("edit", "b.txt", "new\n", "ok", { patch: "x" }), undefined);
+  assert.equal(await h.writeViaTool("write", "b.txt", "new\n", "fail", { old: true }), undefined);
+});
+
+withDir("路径有多个候选且分不清写的是哪个时不给行数", async ({ dir, write }) => {
+  const h = createHarness(dir);
+  await h.emit("tool_call", { toolName: "write", toolCallId: "amb", input: { path: "@a.txt" } });
+  write("@a.txt", "one\n");
+  write("a.txt", "two\n");
+  assert.equal(await h.emit("tool_result", { toolName: "write", toolCallId: "amb", isError: false }), undefined);
+  await h.emit("tool_call", { toolName: "write", toolCallId: "clear", input: { path: "@b.txt" } });
+  write("@b.txt", "one\n");
+  const clear = await h.emit("tool_result", { toolName: "write", toolCallId: "clear", isError: false });
+  assert.deepEqual(clear.details, { lineStats: { added: 1, removed: 0 } });
 });
 
 withDir("回到较早的检查点连同后面的一起回滚，用过的检查点作废，可以撤销", async ({ dir, read, write, exists }) => {

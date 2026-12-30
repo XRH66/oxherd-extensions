@@ -3,6 +3,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerSessionToggle, type SessionToggleOptions } from "./sessionToggle.ts";
+import { registerOxherdTools } from "./oxherd.ts";
 
 const CUA_TOOL_NAMES = ["cua_run_code", "cua_get_api_reference", "cua_reset"];
 const CUA_PREFIXES = ["cua_", "mcp_dsh_cua_", "dsh_cua__", "dsh-cua__"];
@@ -28,4 +29,5 @@ export default function cuaControlExtension(pi: ExtensionAPI, options?: SessionT
     },
     options,
   );
+  registerOxherdTools(pi);
 }

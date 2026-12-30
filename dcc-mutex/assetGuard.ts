@@ -3,7 +3,7 @@
 // redirected. Merely mentioning an asset (listing, searching, a commit message) is fine.
 // Best effort: a file name built at run time, or a script file that writes assets itself, cannot be recognised.
 
-const EXT = "uasset|umap|psd|psb|blend|terrain";
+const EXT = "uasset|umap|psd|psb|blend|terrain|spm";
 const EXTERNAL_DIR = "[\\\\/]__External(?:Actors|Objects)__(?:[\\\\/]|$)";
 /** An asset name anywhere in a text; `.psd1` and `sc.pl.umap(` are not assets. */
 const ASSET = new RegExp(`\\.(?:${EXT})(?![\\w(])|${EXTERNAL_DIR}`, "i");

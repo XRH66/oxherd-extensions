@@ -20,6 +20,8 @@
 - 模型连着两次只调用工具、没给用户写一个字，就提醒它用一句话说说发现了什么、接下来做什么。子智能体里不提醒。
 - 每个模型都按同一个上下文上限自动压缩：用到上限的九成就压，模型窗口比上限小时按窗口算，不用给每个模型配预留。什么时候检查、怎么压、压完接着做，仍由 Pi 负责；`settings.json` 里的 `compaction.enabled` 和 `keepRecentTokens` 照常有效，`reserveTokens` 由这里给出。虚拟模型和没写窗口的模型用 Pi 自己的值。
 - 上下文提醒跟着压缩位置走：用到它的六成（最多 20 万 token）时提醒，之后每多用 15% 再提醒一次，压缩后重新计算。
+- 工程行为纪律与按工具条件引导（`promptProfile`）：在 `<engineering_discipline>` 段注入克制改动范围、零废注释、实测汇报与防间接注入规范（子智能体自动使用精简版），并按当前实际声明的工具向 `<rules>` 追加专用工具优先、Windows PowerShell 防错、Git 安全红线与子智能体交接标准；被隐藏或停用的工具不占上下文。
+- 九段式结构化压缩（`compactionStyle`）：压缩时先让模型在 `<analysis>` 中按时间线复盘，再输出九段式 `<summary>`（含关键代码片段、报错与修复、用户约束与纠正、禁猜被省略的工具输出），入库前剥离 `<analysis>` 草稿，并将读写文件列表同时写入 `details` 与摘要标签；异常或超长截断时自动退回 Pi 原生压缩。
 - 压缩后，把用户说过的原话（逐字，最多约 1.2 万字符）和当时的任务清单、在跑的后台任务接在摘要后面。只由会话记录算出来，每次请求都一样，重开会话也在。
 - 用户不批准计划、拒绝某一步，或处于只读规划模式时，门禁不催着做完。校验中按停止会立即结束。
 - 提示只追加在工具结果后，不改写已有上下文，不破坏模型的前缀缓存。
@@ -49,6 +51,8 @@
 | `maxSettleRetries` | `3` | 1–20 | `XH_ORCH_MAX_SETTLE_RETRIES` | 收尾检查重试上限（次）。存在未完成的任务或检查未通过时自动继续。连续达到该次数仍无进展则暂停，有进展时重新计数，累计最多为该值的 5 倍。 |
 | `repeatCallLimit` | `3` | 0–10 | `XH_ORCH_REPEAT_CALL_LIMIT` | 重复调用拦截阈值（次）。同一轮中，同一工具以相同参数调用且结果无变化时，第 N 次调用将被拦截并提示更换做法。默认 3，可填 0（关闭）或 2–10，填 1 时按 2 处理。 |
 | `contextLimit` | `400000` | `400000` / `max` | `XH_ORCH_CONTEXT_LIMIT` | 上下文上限。用到它的九成时，自动压缩较早的对话。`max` 是模型的整个窗口。Oxherd 对话底栏的上下文菜单修改的是同一项。 |
+| `promptProfile` | `standard` | `standard` / `minimal` | `XH_ORCH_PROMPT_PROFILE` | 工程行为与工具引导。`standard` 按当前启用的工具注入工程纪律与防错规则，`minimal` 不注入。 |
+| `compactionStyle` | `structured` | `structured` / `pi` | `XH_ORCH_COMPACTION_STYLE` | 上下文压缩摘要。`structured` 启用九段式摘要并剥离 `<analysis>` 草稿，`pi` 使用内核默认摘要。 |
 
 设置文件里写了的优先于环境变量。本扩展把有效值与来源写到同目录的 `pi-orchestrator.schema.json`。
 
@@ -69,6 +73,8 @@
 | `repeatGuard.ts` | 重复调用拦截 |
 | `toolHints.ts` | 工具结果后的提示 |
 | `contextBudget.ts` | 上下文用到多少压缩（对每个模型生效）、多少算大 |
+| `promptGuidance.ts` | 工程行为纪律与按声明工具条件注入的使用规则 |
+| `structuredCompaction.ts` | 九段式结构化压缩、`<analysis>` 草稿剥离与失败回退 |
 | `compactionNote.ts` | 压缩后接在摘要后面的原话和任务清单 |
 | `runningWork.ts`、`bgTasks.ts`、`subagentRuns.ts`、`longLived.ts` | 还有什么在跑、会不会自己结束 |
 | `sessionView.ts`、`sessionRecord.ts` | 上一轮怎么结束的；读整个会话里记下的开关，回到前面的消息也不丢 |

@@ -3,8 +3,10 @@
 
 import type { ContextLimit } from "./contextBudget.ts";
 import type { SettingOption, SettingsDefinition } from "./extensionSettings.ts";
+import type { PromptProfile } from "./promptGuidance.ts";
 
 export type Preference = "economy" | "balanced" | "fast";
+export type CompactionStyle = "structured" | "pi";
 
 export interface OrchestratorValues {
   preference: Preference;
@@ -12,6 +14,8 @@ export interface OrchestratorValues {
   maxSettleRetries: number;
   repeatCallLimit: number;
   contextLimit: ContextLimit;
+  promptProfile: PromptProfile;
+  compactionStyle: CompactionStyle;
 }
 
 export const NO_SWITCH_OPTION: SettingOption = { value: "", label: "不更换" };
@@ -84,6 +88,32 @@ export function orchestratorSettings(modelOptions: SettingOption[]): SettingsDef
         default: "400000",
         applies: "next_turn",
         env: "XH_ORCH_CONTEXT_LIMIT",
+      },
+      {
+        key: "promptProfile",
+        label: "工程行为与工具引导",
+        help: "在系统提示词中按当前启用的工具注入精炼的工程纪律、PowerShell 与 Git 防错规范及子智能体交接要求；选“精简”则不注入。",
+        type: "enum",
+        options: [
+          { value: "standard", label: "标准" },
+          { value: "minimal", label: "精简" },
+        ],
+        default: "standard",
+        applies: "next_turn",
+        env: "XH_ORCH_PROMPT_PROFILE",
+      },
+      {
+        key: "compactionStyle",
+        label: "上下文压缩摘要",
+        help: "自动或手动压缩时生成九段式结构化摘要并自动剥离复盘草稿，保留关键代码片段、报错与修法；选“Pi 默认”则使用内核自带摘要。",
+        type: "enum",
+        options: [
+          { value: "structured", label: "结构化九段" },
+          { value: "pi", label: "Pi 默认" },
+        ],
+        default: "structured",
+        applies: "next_turn",
+        env: "XH_ORCH_COMPACTION_STYLE",
       },
     ],
   };

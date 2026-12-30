@@ -11,6 +11,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { CheckpointStore, emptyState, readFileState, removeExpired, type CheckpointState, type FileChange, type FileHash, type TurnCheckpoint, type UndoEntry } from "./store.ts";
 import { toolPathCandidates } from "./toolPath.ts";
+import { countLineStats, type LineStats } from "./lineStats.ts";
 
 const MAX_CHECKPOINTS = 30;
 const MAX_UNDO = 10;
@@ -144,6 +145,37 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
     // New work on top of a rollback: undoing that rollback would now overwrite it.
     state.undo = [];
     await save();
+  }
+
+  function originalBytes(change: PendingChange): Buffer | undefined {
+    if (change.reason) return undefined;
+    if (change.before === null) return Buffer.alloc(0);
+    return change.content;
+  }
+
+  /** Only a successful write has line counts; ambiguous or unreadable sides give up instead of guessing. */
+  async function lineStatsForWrite(changes: PendingChange[]): Promise<LineStats | undefined> {
+    try {
+      if (changes.length === 1) {
+        const written = changes[0];
+        const now = await readFileState(written.absPath);
+        return countLineStats(written.absPath, originalBytes(written), now.content);
+      }
+      let unknown = false;
+      const changed: { change: PendingChange; content?: Buffer }[] = [];
+      for (const change of changes) {
+        try {
+          const now = await readFileState(change.absPath);
+          if (now.hash !== change.before) changed.push({ change, content: now.content });
+        } catch {
+          unknown = true;
+        }
+      }
+      if (unknown || changed.length !== 1) return undefined;
+      return countLineStats(changed[0].change.absPath, originalBytes(changed[0].change), changed[0].content);
+    } catch {
+      return undefined;
+    }
   }
 
   /** What rolling these turns back means for each file, compared with what is on disk now. */
@@ -398,7 +430,11 @@ export default function checkpointExtension(pi: ExtensionAPI, options: { storeRo
       }
       await recordChange(change, ctx);
     }
-    return undefined;
+    if (event.isError || event.toolName !== "write") return undefined;
+    const lineStats = await lineStatsForWrite(changes);
+    if (!lineStats) return undefined;
+    const existing = event.details && typeof event.details === "object" && !Array.isArray(event.details) ? (event.details as Record<string, unknown>) : {};
+    return { details: { ...existing, lineStats } };
   });
   // Blocked calls never reach tool_result.
   pi.on("tool_execution_end", async (event) => {

@@ -36,7 +36,11 @@ const READ_ONLY_TOOLS = new Set<string>([
   "read_subsession",
   "list_sessions",
   "read_session",
+  "oxherd_session", // Model, level, compaction and name of the session itself; it asks before the ones that matter.
 ]);
+
+/** Changing tools that show their own confirm dialog in every mode; a second one would only repeat it. */
+export const ASKS_ITSELF: ReadonlySet<string> = new Set(["oxherd_kit"]);
 
 // Tools that always mutate workspace or execute arbitrary host commands
 const MUTATING_TOOLS = new Set<string>([

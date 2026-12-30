@@ -6,7 +6,7 @@
 
 ## 功能
 
-- 拦截 `write`、`edit`、`bash`、`powershell` 对 `.uasset`、`.umap`、`.psd`、`.psb`、`.blend`、`.terrain` 以及 Unreal `__ExternalActors__` / `__ExternalObjects__` 目录的直接写入、覆盖和删除。
+- 拦截 `write`、`edit`、`bash`、`powershell` 对 `.uasset`、`.umap`、`.psd`、`.psb`、`.blend`、`.terrain`、`.spm` 以及 Unreal `__ExternalActors__` / `__ExternalObjects__` 目录的直接写入、覆盖和删除。
 - 后台命令（`bg_run`）和任务清单里的校验命令同样检查；命令行里直接写的 Python / Node / .NET 代码也会检查。
 - 按“哪个程序、改哪个文件”判断：列目录、搜索、查看历史，或者只是在文字里提到这些文件，都不拦。
 - 尽力而为：运行时才拼出来的文件名、脚本文件内部的写入认不出来，重要资产请另做版本管理或备份。

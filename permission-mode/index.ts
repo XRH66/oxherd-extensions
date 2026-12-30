@@ -12,7 +12,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { lastSessionRecord, recordBeforeFork } from "./sessionRecord.ts";
-import { isMutatingTool } from "./toolKind.ts";
+import { ASKS_ITSELF, isMutatingTool } from "./toolKind.ts";
+import { applyPlanModePrompt, formatPlanApprovalBody } from "./planModePrompt.ts";
 
 export { isMutatingTool };
 
@@ -37,11 +38,15 @@ export function normalizeMode(raw: unknown): PermissionMode | null {
 }
 
 const CODEMODE_TOOL = "codemode";
+/** Oxherd's own interface tools: a script shows bare element numbers ("click 9"), the steps themselves name the element. */
+const UI_TOOL_CALL = /\boxherd_\w+/;
 const MAX_APPROVED_PARENTS = 200;
 const CODEMODE_PREVIEW_CHARS = 1200;
 const SESSION_TOOLS = new Set(["spawn_session", "spawn_subsession", "dispatch_relay", "send_session_message"]);
 /** Other extensions say here that they block this call anyway (see sessionToggle.ts and ptc-mode). */
 const TOOL_GATE_CHANNEL = "xh:tool-gate";
+/** The extension that owns a tool may put its arguments into words: a page button is only a number in the call itself. */
+const TOOL_SUMMARY_CHANNEL = "xh:tool-summary";
 
 const parseMode = (data: { mode?: unknown }): PermissionMode | null => normalizeMode(data.mode);
 
@@ -102,6 +107,12 @@ export default function permissionModeExtension(pi: ExtensionAPI) {
     return pi.getAllTools?.()?.find((tool) => tool.name === toolName);
   }
 
+  function summaryOf(toolName: string, input: Record<string, unknown>, ctx: ExtensionContext): string {
+    const query: { sessionId: string; toolName: string; input: Record<string, unknown>; summary?: string } = { sessionId: ctx.sessionManager.getSessionId(), toolName, input };
+    pi.events?.emit?.(TOOL_SUMMARY_CHANNEL, query);
+    return typeof query.summary === "string" && query.summary !== "" ? query.summary : summarizeToolAction(toolName, input);
+  }
+
   /** Why another extension would block this call, or null. Its reason is used directly, so a wrong answer can only block. */
   function blockedElsewhere(toolName: string, ctx: ExtensionContext): string | null {
     const query: { sessionId: string; toolName: string; reason?: string } = { sessionId: ctx.sessionManager.getSessionId(), toolName };
@@ -115,6 +126,18 @@ export default function permissionModeExtension(pi: ExtensionAPI) {
     if (inherited !== null && inherited !== mode) setMode(inherited, ctx);
   });
   pi.on("session_tree", async (_event, ctx) => restoreMode(ctx));
+
+  // Re-read the session record before every run: an entry written by another consumer or a tree rewind
+  // must win over the in-memory mode. Plan guidance rides in systemPromptOptions.sections so other modes pay nothing.
+  pi.on("before_agent_start", async (event, ctx) => {
+    const saved = lastSessionRecord(ctx, ENTRY_TYPE, parseMode);
+    if (saved !== null && saved !== mode) {
+      mode = saved;
+      showStatus(ctx);
+    }
+    applyPlanModePrompt(event?.systemPromptOptions, mode);
+    return undefined;
+  });
 
   pi.registerCommand("perm", {
     description: "查看或切换当前会话授权模式：/perm [readonly|confirm|full]",
@@ -143,14 +166,20 @@ export default function permissionModeExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "submit_plan",
     label: "Submit Plan",
-    promptSnippet: "Submit a structured execution plan for user approval to unlock editing from Plan/readonly mode",
+    promptSnippet:
+      "Submit a decision-complete 5-part execution plan for user approval to unlock editing from Plan/readonly mode",
     description:
-      "In Plan/readonly mode, submit a concise structured implementation plan for user approval. When approved, the session automatically switches from readonly to confirm/full execution mode so you can proceed.",
+      "In Plan/readonly mode, submit a concise, decision-complete implementation plan (context, a single recommended approach with ordered steps, affected files and boundaries, reused utilities, and verification) for user approval. Make this the only and final tool call of the turn and do not repeat the full plan in prose. When approved, the session automatically switches from readonly to confirm/full execution mode so you can proceed.",
     parameters: Type.Object({
       title: Type.String({ description: "Concise plan title" }),
       summary: Type.String({ description: "1-2 sentence goal summary" }),
       steps: Type.Array(Type.String(), { minItems: 1, description: "Ordered execution steps" }),
+      context: Type.Optional(Type.String({ description: "Why this change is being made: problem/root cause and intended outcome" })),
       affectedFiles: Type.Optional(Type.Array(Type.String(), { description: "Files expected to be created or modified" })),
+      reusedUtilities: Type.Optional(
+        Type.Array(Type.String(), { description: "Existing functions/helpers/files in the repo to reuse (e.g. 'src/foo.ts: bar()')" }),
+      ),
+      verification: Type.Optional(Type.String({ description: "How to verify the change end-to-end (commands, tests, or checks)" })),
       requestedMode: Type.Optional(
         Type.Union([Type.Literal("confirm"), Type.Literal("full")], {
           description: "Target permission mode after approval (default: confirm)",
@@ -158,15 +187,8 @@ export default function permissionModeExtension(pi: ExtensionAPI) {
       ),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx: ExtensionContext) {
-      const targetMode: PermissionMode = params.requestedMode === "full" ? "full" : "confirm";
-      const stepsText = params.steps.map((s, idx) => `${idx + 1}. ${s}`).join("\n");
-      const filesText =
-        params.affectedFiles && params.affectedFiles.length > 0
-          ? `\n\n预计涉及文件：\n${params.affectedFiles.map((f) => `- ${f}`).join("\n")}`
-          : "";
-      const body =
-        `${params.summary}\n\n执行步骤：\n${stepsText}${filesText}\n\n` +
-        `批准后，授权模式将切换为“${MODE_LABELS[targetMode]} (${targetMode})”并开始执行。`;
+      const targetMode: "confirm" | "full" = params.requestedMode === "full" ? "full" : "confirm";
+      const body = formatPlanApprovalBody(params, MODE_LABELS[targetMode], targetMode);
 
       if (!ctx.hasUI || typeof ctx.ui?.confirm !== "function") {
         return {
@@ -204,7 +226,7 @@ export default function permissionModeExtension(pi: ExtensionAPI) {
     if (!isMutatingTool(toolName, hintsFor(toolName))) return undefined;
 
     const input = (event.input ?? {}) as Record<string, unknown>;
-    const summary = summarizeToolAction(toolName, input);
+    const summary = summaryOf(toolName, input, ctx);
 
     if (mode === "readonly") {
       return {
@@ -218,6 +240,9 @@ export default function permissionModeExtension(pi: ExtensionAPI) {
     if (elsewhere !== null) return { block: true, reason: elsewhere };
     const parentId = (event as { parentToolCallId?: unknown }).parentToolCallId;
     if (typeof parentId === "string" && parentId !== "" && approvedParents.has(parentId)) return undefined;
+    if (ASKS_ITSELF.has(toolName)) return undefined;
+    // Not approving the script here means every step inside it is asked about by itself, in words the user can read.
+    if (toolName === CODEMODE_TOOL && UI_TOOL_CALL.test(String(input.code ?? input.script ?? ""))) return undefined;
     if (!ctx.hasUI || typeof ctx.ui?.confirm !== "function") {
       return {
         block: true,

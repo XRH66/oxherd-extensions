@@ -25,10 +25,12 @@ import { applyContextLimit } from "./contextBudget.ts";
 import { createSettingsStore, modelOptionsFromRegistry, resolveSettings } from "./extensionSettings.ts";
 import { fileOwnerBlock } from "./fileOwner.ts";
 import { createModelBoost } from "./modelBoost.ts";
+import { applyPromptGuidance } from "./promptGuidance.ts";
 import { createRecentRuns } from "./recentRuns.ts";
 import { createRepeatGuard } from "./repeatGuard.ts";
 import { runningWork } from "./runningWork.ts";
 import { registerSettleGate } from "./settleGate.ts";
+import { runStructuredCompaction } from "./structuredCompaction.ts";
 import { completedRunId, startedRunId, SUBAGENT_COMPLETE_EVENT } from "./subagentRuns.ts";
 import { registerSyncTasksTool } from "./syncTasksTool.ts";
 import { createTaskBoard, type TaskItem } from "./taskBoard.ts";
@@ -94,6 +96,7 @@ export default function piOrchestrator(pi: ExtensionAPI, deps: OrchestratorDeps 
   const quiet = () => board.state.activeBgTaskIds.length + board.state.activeSubagentIds.length === 0;
   /** What goes behind the compaction summary. */
   let note = "";
+  const isSubagent = env.PI_SUBAGENT_CHILD === "1";
   const readNote = (ctx: ExtensionContext) => {
     note = compactionNote(ctx.sessionManager.getBranch(), ctx.model?.contextWindow);
   };
@@ -124,6 +127,7 @@ export default function piOrchestrator(pi: ExtensionAPI, deps: OrchestratorDeps 
 
   pi.on("before_agent_start", async (event, ctx) => {
     settings.refresh();
+    applyPromptGuidance(event.systemPromptOptions, { profile: settings.values.promptProfile, isSubagent });
     if (event.messageType === "user") {
       gate.onUserRequest();
       hints.onUserRequest();
@@ -148,12 +152,19 @@ export default function piOrchestrator(pi: ExtensionAPI, deps: OrchestratorDeps 
     }
   });
 
+  pi.on("session_before_compact", async (event, ctx) => {
+    settings.refresh();
+    if (settings.values.compactionStyle !== "structured") return undefined;
+    return runStructuredCompaction(event, ctx, { log });
+  });
+
   // Token usage starts over after a compaction, and so does the "context is getting large" hint.
   pi.on("session_compact", async (_ev, ctx) => {
     board.state.isolationWarnedAtTokens = 0;
     board.persist();
     readNote(ctx);
   });
+
   // Changed in place: with a new list, Pi would put all system messages into one and the cached prefix would be lost.
   pi.on("context", async (event) => {
     if (note === "") return;

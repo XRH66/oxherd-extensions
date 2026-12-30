@@ -1,6 +1,6 @@
 {
   "name": "pi-cua-control",
-  "description": "Session-scoped on/off switch for the dsh-cua computer-use MCP tools.",
+  "description": "Session-scoped on/off switch for the dsh-cua computer-use MCP tools, plus five oxherd_* tools for operating Oxherd itself: the right panel and web pages, skills and MCP servers, and session settings.",
   "type": "module",
   "pi": {
     "extensions": [
@@ -9,5 +9,8 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --test"
   }
 }

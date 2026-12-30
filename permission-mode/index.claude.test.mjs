@@ -25,12 +25,13 @@ registerHooks({
 });
 const { default: permissionModeExtension } = await import("./index.ts");
 
-function setup(answers) {
+function setup(answers, events) {
   const handlers = new Map();
   const commands = new Map();
   const pi = new Proxy({}, {
     get(_target, key) {
       if (key === "on") return (name, fn) => { handlers.set(name, [...(handlers.get(name) ?? []), fn]); };
+      if (key === "events") return events;
       if (key === "registerCommand") return (name, spec) => { commands.set(name, spec); };
       return () => undefined;
     },
@@ -61,6 +62,16 @@ test("批准 codemode 后，脚本里的 write 与 bash 不再弹确认", async 
   assert.equal(s.prompts.length, 1, "内层调用没有再次确认");
 });
 
+test("脚本里用到操作 Oxherd 的工具时不问整段脚本，里面的每一步单独问", async () => {
+  const s = setup([true, false]);
+  await confirmMode(s);
+  assert.equal(await s.emit("tool_call", { toolName: "codemode", toolCallId: "outer-ui", input: { code: "await tools.oxherd_page({steps:[{click:9}]}); await tools.bash({command:'x'})" } }), undefined);
+  assert.equal(s.prompts.length, 0);
+  assert.equal(await s.emit("tool_call", { toolName: "oxherd_page", toolCallId: "in-1", parentToolCallId: "outer-ui", input: { steps: [{ click: 9 }] } }), undefined);
+  assert.equal((await s.emit("tool_call", { toolName: "bash", toolCallId: "in-2", parentToolCallId: "outer-ui", input: { command: "x" } }))?.block, true);
+  assert.deepEqual(s.prompts.map((x) => x.title), ["确认执行：oxherd_page", "确认执行：bash"]);
+});
+
 test("拒绝 codemode 后，即使内层调用到达也仍要确认", async () => {
   const s = setup([false, false]);
   await confirmMode(s);
@@ -87,4 +98,29 @@ test("只读模式下批准过的父编号也不放行内层写入", async () =>
   await s.commands.get("perm").handler("readonly", s.ctx);
   const inner = await s.emit("tool_call", { toolName: "write", toolCallId: "w3", parentToolCallId: "outer-4", input: { path: "e.txt" } });
   assert.equal(inner?.block, true);
+});
+
+test("参数看不懂的工具，确认框和拦截原因写登记它的扩展给的说明；没人答就写参数", async () => {
+  const asked = [];
+  const events = { emit(channel, query) { if (channel === "xh:tool-summary" && query.toolName === "page_do") { asked.push(query.sessionId); query.summary = "在 example.com 点击“按钮 允许”"; } } };
+  const s = setup([true, true], events);
+  await confirmMode(s);
+  await s.emit("tool_call", { toolName: "page_do", toolCallId: "p1", input: { steps: [{ click: 1 }] } });
+  await s.emit("tool_call", { toolName: "write", toolCallId: "p2", input: { path: "e.txt" } });
+  assert.deepEqual(asked, ["s1"]);
+  assert.ok(s.prompts[0].body.includes("在 example.com 点击“按钮 允许”"));
+  assert.ok(!s.prompts[0].body.includes("steps"));
+  assert.ok(s.prompts[1].body.includes("write: e.txt"));
+  await s.commands.get("perm").handler("readonly", s.ctx);
+  const blocked = await s.emit("tool_call", { toolName: "page_do", toolCallId: "p3", input: { steps: [{ click: 1 }] } });
+  assert.match(blocked.reason, /点击“按钮 允许”/);
+});
+
+test("自己会弹确认框的工具：标准确认时不再问一遍，只读规划时照样拦下", async () => {
+  const s = setup([]);
+  await confirmMode(s);
+  assert.equal(await s.emit("tool_call", { toolName: "oxherd_kit", toolCallId: "k1", input: { action: "remove" } }), undefined);
+  assert.equal(s.prompts.length, 0);
+  await s.commands.get("perm").handler("readonly", s.ctx);
+  assert.equal((await s.emit("tool_call", { toolName: "oxherd_kit", toolCallId: "k2", input: { action: "remove" } }))?.block, true);
 });

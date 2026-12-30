@@ -4,12 +4,17 @@ import assert from "node:assert/strict";
 import { commandChangesAsset, findAssetChange } from "./assetGuard.ts";
 
 const CTL = 'node "C:/Program Files/Oxherd/connectors/photoshop/ctl.mjs"';
+const ST_CTL = 'node "C:/Program Files/Oxherd/connectors/speedtree/ctl.mjs"';
 const BLOCKED = [
   `${CTL} layers; rm a.psd`,
   `${CTL} status\nnode -e "fs.unlinkSync('a.psd')"`,
   `node -e "require('fs').writeFileSync('a.psd','')"; ${CTL} status`,
   "rm scene.blend",
   'rm -f "my files/scene.blend"',
+  "rm a.spm",
+  "cp x.spm a.spm",
+  "echo x > a.spm",
+  "python -c \"open('a.spm','wb').write(b'')\"",
   "/bin/rm ./a.uasset",
   "cd art && rm -rf *.psd",
   "mv a.umap b.umap",
@@ -54,6 +59,12 @@ const ALLOWED = [
   `${CTL} eval \\\n  "var f = new File('a.psd'); f.open('w')"`,
   `${CTL} eval "var f = new File('a.txt'); f.open('w'); savePsdCopy(app.activeDocument, 'a.psd')"`,
   `cat > edit.jsx <<'EOF'\nvar f = new File('a.psd'); f.open('w');\nEOF\n${CTL} script edit.jsx`,
+  `${ST_CTL} edit a.spm --ops '[{"do":"set","gen":"*","prop":"Gravity","value":"10 > 5; \\"中文\\"; 引号"}]' --out b.spm`,
+  `${ST_CTL} export a.spm --out x.fbx`,
+  `${ST_CTL} open b.spm`,
+  `${ST_CTL} read a.spm --find Length`,
+  "python edit.py a.spm --ops-file ops.json",
+  '"C:\\Program Files\\SpeedTree\\SpeedTree_Modeler_Games.exe" a.spm -export_game out.fbx',
   "Import-PowerShellDataFile build.psd1; Remove-Item tmp.txt",
   "Copy-Item module.psd1 out/module.psd1",
   "python -c \"import scanpy as sc; sc.pl.umap(d); open('out.txt','w')\"",
@@ -84,12 +95,18 @@ test("文件工具按路径判断，后台命令和收尾校验命令同样检�
   assert.ok(findAssetChange("write", { path: "art/scene.blend" }));
   assert.ok(findAssetChange("edit", { path: "scene.blend. " }));
   assert.ok(findAssetChange("write", { path: "a.blend::$DATA" }));
+  assert.ok(findAssetChange("write", { path: "tree.spm" }));
+  assert.ok(findAssetChange("edit", { path: "tree.spm. " }));
   assert.equal(findAssetChange("write", { path: "build.psd1" }), null);
   assert.equal(findAssetChange("read", { path: "scene.blend" }), null);
   assert.ok(findAssetChange("bg_run", { command: "rm a.blend" }));
   assert.ok(findAssetChange("orch_sync_tasks", { tasks: [{ id: "1", verifyCmd: "Remove-Item a.blend" }] }));
   assert.equal(findAssetChange("orch_sync_tasks", { tasks: [{ id: "1", title: "删除 a.blend" }] }), null);
   assert.equal(findAssetChange("bash", {}), null);
+});
+
+test("复制 .spm 和 .blend 一样处理", () => {
+  assert.equal(commandChangesAsset("cp a.spm backup\\a_copy.spm"), commandChangesAsset("cp a.blend backup\\a_copy.blend"));
 });
 
 test("很长或没收尾的命令也很快有结果", () => {
