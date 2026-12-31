@@ -23,6 +23,7 @@ import type { HostRuntime, TimerHandle } from "./hostRuntime.ts";
 import { leaveFailedModel } from "./modelSwitch.ts";
 import { defaultIsProcessAlive, defaultQueryProcessTree, type ProcessQuery } from "./processTree.ts";
 import { INJECTED_INPUT_ENTRY_TYPE, isSuccessfulAssistant } from "./resumeRules.ts";
+import { createStreamGuard } from "./streamGuard.ts";
 import { createWakeQueue } from "./wakeQueue.ts";
 import { createExpectQuietTool, createWatchdog, defaultStatFile } from "./watchdog.ts";
 import { NO_BACKUP_OPTION, resilienceSettings, type ResilienceValues } from "./xhConfig.ts";
@@ -145,6 +146,13 @@ export function createXhResilience(pi: ExtensionAPI, deps: ResilienceDeps = {}):
   });
   const coalesceEnabled = resolveCoalesceEnabled(env);
   const tasks = createBackgroundTasks(runtime, arbiter, wake, watchdog, activeBgTasks, { enabled: coalesceEnabled });
+  const streamGuard = createStreamGuard(runtime, {
+    onTrip(trip, ctx) {
+      const prefix = trip.reason === "repetition_loop" ? "检测到模型输出复读熔断：" : "检测到模型流式输出假死：";
+      log("[xh-resilience] " + prefix + trip.detail);
+      notify(ctx, prefix + trip.detail + "，正在自动中止并重试。", "warning");
+    },
+  });
   arbiter.setLimits({ maxAutoTurns: settings.values.maxAutoTurns });
 
   function branchOf(ctx: ExtensionContext | undefined): any[] {
@@ -186,6 +194,7 @@ export function createXhResilience(pi: ExtensionAPI, deps: ResilienceDeps = {}):
     wake.cancelRestoreCheck();
     watchdog.clear();
     tasks.clear();
+    streamGuard.clear();
   }
 
   function restore(ctx: ExtensionContext | undefined): void {
@@ -242,7 +251,10 @@ export function createXhResilience(pi: ExtensionAPI, deps: ResilienceDeps = {}):
   pi.on("input", async (event, ctx) => {
     activeCtx = ctx ?? activeCtx;
     if ((event as any)?.source === "extension") pi.appendEntry(INJECTED_INPUT_ENTRY_TYPE, {});
-    else resume.resetAttempts();
+    else {
+      resume.resetAttempts();
+      streamGuard.onUserInput();
+    }
     wake.cancelRestoreCheck();
     arbiter.setContext(ctx);
     resume.cancelWait();
@@ -257,12 +269,16 @@ export function createXhResilience(pi: ExtensionAPI, deps: ResilienceDeps = {}):
     if (arbiter.getQueueLength() === 0) wake.cancelRestoreCheck();
   });
 
-  // Request-time only: append [XH_PENDING_EVENTS] to the messages sent to the model for this call.
+  // Request-time only: strip degenerate toolCall loops first, then append [XH_PENDING_EVENTS] if queued.
   // The returned messages are not persisted to the session and never shown in the UI.
   pi.on("context", async (event, ctx) => {
     activeCtx = ctx ?? activeCtx;
-    const messages = Array.isArray((event as any)?.messages) ? (event as any).messages : [];
-    return arbiter.onContext(messages) as any;
+    const raw = Array.isArray((event as any)?.messages) ? (event as any).messages : [];
+    const sanitized = streamGuard.sanitizeMessages(raw);
+    const base = sanitized ?? raw;
+    const withPending = arbiter.onContext(base);
+    if (withPending !== undefined) return withPending as any;
+    return sanitized === null ? undefined : ({ messages: sanitized } as any);
   });
 
   // Any new agent run (user prompt, background-task wakeup, etc.) supersedes a pending resume.
@@ -273,15 +289,46 @@ export function createXhResilience(pi: ExtensionAPI, deps: ResilienceDeps = {}):
     resume.cancelWait();
   });
 
+  pi.on("turn_start", async (_event, ctx) => {
+    activeCtx = ctx ?? activeCtx;
+    streamGuard.onTurnStart(ctx);
+  });
+
+  pi.on("message_start", async (event, ctx) => {
+    activeCtx = ctx ?? activeCtx;
+    streamGuard.onMessageStart((event as any)?.message, ctx);
+  });
+
+  pi.on("message_update", async (event, ctx) => {
+    activeCtx = ctx ?? activeCtx;
+    streamGuard.onMessageUpdate(event, ctx);
+  });
+
+  pi.on("tool_execution_start", async (event, ctx) => {
+    activeCtx = ctx ?? activeCtx;
+    streamGuard.onToolExecutionStart(String((event as any)?.toolCallId ?? ""));
+  });
+
+  pi.on("tool_execution_end", async (event, ctx) => {
+    activeCtx = ctx ?? activeCtx;
+    streamGuard.onToolExecutionEnd(String((event as any)?.toolCallId ?? ""));
+  });
+
   pi.on("agent_settled", async (event, ctx) => {
     activeCtx = ctx ?? activeCtx;
     hostRunActive = false;
     wake.cancelRestoreCheck();
     reloadSettings();
     const branch = branchOf(ctx);
-    await resume.onSettled(branch, (event as any)?.aborted === true);
-    // After the resume / alert, so the state written here never reads as completed in between.
-    arbiter.onSettled(event as any, ctx, branch);
+    const trip = streamGuard.consumeTrip();
+    if (trip !== null) {
+      await resume.onStreamGuardTrip(trip, branch);
+      arbiter.onSettled({ ...(event as any), aborted: false }, ctx, branch);
+    } else {
+      await resume.onSettled(branch, (event as any)?.aborted === true);
+      // After the resume / alert, so the state written here never reads as completed in between.
+      arbiter.onSettled(event as any, ctx, branch);
+    }
     if (!shuttingDown) arbiter.pump(ctx, branch);
   });
 
@@ -290,6 +337,7 @@ export function createXhResilience(pi: ExtensionAPI, deps: ResilienceDeps = {}):
   pi.on("message_end", async (event, ctx) => {
     activeCtx = ctx ?? activeCtx;
     const message = (event as any)?.message;
+    streamGuard.onMessageEnd(message);
     if (message?.role === "assistant") {
       if (isSuccessfulAssistant(message)) resume.onSuccess();
     } else if (message?.role === "custom" && message.customType === NOTIFICATION_CUSTOM_TYPE) {

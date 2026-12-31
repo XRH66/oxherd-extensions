@@ -9,6 +9,7 @@ import { RESUME_CUSTOM_TYPE, type ResumeWait } from "./arbiterEvents.ts";
 import { createTimerSlot, type HostRuntime } from "./hostRuntime.ts";
 import { classifyModelError, resumeDelayMs, type ModelErrorKind } from "./modelErrors.ts";
 import { assistantErrorText, countResumeAttempts, errorTimestamp, findLastAssistant, messageModel } from "./resumeRules.ts";
+import type { StreamGuardTrip } from "./streamGuard.ts";
 
 const REASONS: Readonly<Record<ModelErrorKind, string>> = {
   network: "网络中断",
@@ -19,6 +20,9 @@ const REASONS: Readonly<Record<ModelErrorKind, string>> = {
 };
 // A restored resume that was due longer ago than this is not sent on its own any more.
 const RESUME_STALE_MS = 10 * 60_000;
+const STREAM_STALL_RETRY_DELAY_MS = 5_000;
+const REPETITION_RETRY_DELAY_MS = 2_000;
+const MAX_REPETITION_RETRIES = 2;
 
 export interface AutoResume {
   isEnabled(): boolean;
@@ -33,6 +37,8 @@ export interface AutoResume {
   /** The model answered: the network is back. */
   onSuccess(): void;
   onSettled(branch: any[], aborted: boolean): Promise<void>;
+  /** Resume after our own streamGuard aborted a stalled or looping stream (never user abort). */
+  onStreamGuardTrip(trip: StreamGuardTrip, branch: any[]): Promise<void>;
   onRestored(branch: any[], enabled: boolean): void;
   /** Pick up the resume left over from before a reload / restart. */
   restoreWait(wait: ResumeWait, branch: any[]): void;
@@ -48,11 +54,12 @@ export function createAutoResume(runtime: HostRuntime, arbiter: Arbiter, options
   const timer = createTimerSlot(runtime);
   let enabled = true;
   let attempts = 0;
+  let repetitionAttempts = 0;
   /** Goes up when a new run, a user message or a cancel makes an unfinished model switch pointless. */
   let round = 0;
 
   /** `switchedTo` is set when the resume runs on another model than the one that failed. */
-  function schedule(wait: ResumeWait, errorMessage: string, switchedTo = ""): void {
+  function schedule(wait: ResumeWait, errorMessage: string, switchedTo = "", customContent?: string): void {
     const { attempt, max, delayMs, erroredAt } = wait;
     const started = timer.start(() => {
       if (runtime.isClosing() || !enabled) return;
@@ -66,6 +73,7 @@ export function createAutoResume(runtime: HostRuntime, arbiter: Arbiter, options
         erroredAt,
         errorMessage,
         content:
+          customContent ??
           (switchedTo === ""
             ? `${REASONS[classifyModelError(errorMessage, erroredAt).kind]}后自动续跑（第 ${attempt}/${max} 次）。`
             : `原来的模型暂时不能用，已换用 ${switchedTo} 自动续跑。`) + "请从中断处继续，不要重复已完成的步骤。",
@@ -96,9 +104,11 @@ export function createAutoResume(runtime: HostRuntime, arbiter: Arbiter, options
     },
     resetAttempts() {
       attempts = 0;
+      repetitionAttempts = 0;
     },
     onSuccess() {
       attempts = 0;
+      repetitionAttempts = 0;
       arbiter.resolveResumeStopped();
       if (!timer.isWaiting()) return;
       timer.cancel();
@@ -134,9 +144,75 @@ export function createAutoResume(runtime: HostRuntime, arbiter: Arbiter, options
         arbiter.addResumeStoppedAlert(`${REASONS[kind]}，自动续跑 ${attempts} 次仍失败，已停止。${advice}`);
       }
     },
+    async onStreamGuardTrip(trip, branch) {
+      const mine = ++round;
+      timer.cancel();
+      arbiter.setResumePending(false);
+      if (!enabled || runtime.isClosing()) return;
+      const erroredAt = trip.at;
+      if (trip.reason === "repetition_loop") {
+        repetitionAttempts += 1;
+        if (repetitionAttempts > MAX_REPETITION_RETRIES) {
+          arbiter.addResumeStoppedAlert(
+            `模型连续触发输出复读熔断（${trip.detail}），已自动重试 ${MAX_REPETITION_RETRIES} 次仍复现，已暂停。请精简指令或更换模型后继续。`,
+          );
+          return;
+        }
+        const content = `上一轮输出触发异常复读/参数膨胀熔断（${trip.detail}），冗余内容已自动清理。请精简参数重试（第 ${repetitionAttempts}/${MAX_REPETITION_RETRIES} 次），切勿重复输出冗余字段。`;
+        schedule(
+          {
+            attempt: repetitionAttempts,
+            max: MAX_REPETITION_RETRIES,
+            delayMs: REPETITION_RETRY_DELAY_MS,
+            erroredAt,
+            dueAt: runtime.nowMs() + REPETITION_RETRY_DELAY_MS,
+          },
+          trip.detail,
+          "",
+          content,
+        );
+        return;
+      }
+      // stream_stall: reuse resumeAttempts budget and backupModel fallback.
+      attempts = countResumeAttempts(branch);
+      const max = runtime.settings().resumeAttempts;
+      if (max <= 0) return;
+      const attempt = attempts + 1;
+      if (attempt <= max) {
+        const content = `模型响应长时间无新输出（${trip.detail}），已自动断流重试（第 ${attempt}/${max} 次）。请从中断处继续，不要重复已完成的步骤。`;
+        schedule(
+          {
+            attempt,
+            max,
+            delayMs: STREAM_STALL_RETRY_DELAY_MS,
+            erroredAt,
+            dueAt: runtime.nowMs() + STREAM_STALL_RETRY_DELAY_MS,
+          },
+          trip.detail,
+          "",
+          content,
+        );
+        return;
+      }
+      const last = findLastAssistant(branch);
+      const switchedTo = await options.switchModel(messageModel(last?.message));
+      if (mine !== round || runtime.isClosing()) return;
+      if (switchedTo !== "") {
+        options.notify(`模型响应超时假死，已切换到 ${switchedTo} 继续。`);
+        schedule(
+          { attempt: Math.min(attempt, max), max, delayMs: 0, erroredAt, dueAt: runtime.nowMs() },
+          trip.detail,
+          switchedTo,
+          `原来的模型响应长时间无输出，已换用 ${switchedTo} 自动续跑。请从中断处继续，不要重复已完成的步骤。`,
+        );
+      } else {
+        arbiter.addResumeStoppedAlert(`模型响应长时间无新输出，自动重试 ${attempts} 次仍无响应，已停止。请检查网络或模型状态后选择“继续”。`);
+      }
+    },
     onRestored(branch, nextEnabled) {
       enabled = nextEnabled;
       attempts = countResumeAttempts(branch);
+      repetitionAttempts = 0;
     },
     // Only sent when the branch still ends in that same error, so it can neither fire twice nor override anything
     // said since.

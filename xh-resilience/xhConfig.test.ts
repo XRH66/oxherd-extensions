@@ -23,6 +23,9 @@ test("加载时写出设置说明：每项都有中文名称和解释，当前�
     "maxAutoTurns",
     "resumeAttempts",
     "backupModel",
+    "streamGuardEnabled",
+    "streamFirstByteSeconds",
+    "streamIdleSeconds",
   ]);
   for (const item of schema.items) {
     assert.equal(item.applies, "next_turn");
@@ -51,6 +54,9 @@ test("加载时写出设置说明：每项都有中文名称和解释，当前�
     maxAutoTurns: { value: 6, source: "default" },
     resumeAttempts: { value: 3, source: "default" },
     backupModel: { value: "", source: "default" },
+    streamGuardEnabled: { value: true, source: "default" },
+    streamFirstByteSeconds: { value: 180, source: "default" },
+    streamIdleSeconds: { value: 90, source: "default" },
   });
   // session_start rewrites schema with fresh writtenAt.
   clock.advance(5000);
@@ -72,6 +78,9 @@ test("环境变量生效，包括按毫秒换算的合并窗口", () => {
       XH_MAX_AUTO_TURNS: "4",
       XH_RESUME_ATTEMPTS: "2",
       XH_BACKUP_MODEL: "p/backup",
+      XH_STREAM_GUARD: "0",
+      XH_STREAM_FIRST_BYTE_SEC: "120",
+      XH_STREAM_IDLE_SEC: "60",
     },
   });
   const schema = readSchema(root);
@@ -84,6 +93,9 @@ test("环境变量生效，包括按毫秒换算的合并窗口", () => {
     maxAutoTurns: { value: 4, source: "env" },
     resumeAttempts: { value: 2, source: "env" },
     backupModel: { value: "p/backup", source: "env" },
+    streamGuardEnabled: { value: false, source: "env" },
+    streamFirstByteSeconds: { value: 120, source: "env" },
+    streamIdleSeconds: { value: 60, source: "env" },
   });
 });
 
@@ -167,6 +179,9 @@ test("用户设的值越界或类型不对：忽略那一项，退回环境变�
     maxAutoTurns: { value: 7, source: "env" },
     resumeAttempts: { value: 3, source: "default" },
     backupModel: { value: "", source: "default" },
+    streamGuardEnabled: { value: true, source: "default" },
+    streamFirstByteSeconds: { value: 180, source: "default" },
+    streamIdleSeconds: { value: 90, source: "default" },
   });
   for (const key of ["coalesceSeconds", "stallBaseMinutes", "stallGapFactor", "stallProcessCheck", "stallEscalate", "maxAutoTurns", "resumeAttempts", "backupModel"]) {
     assert.ok(logs.some((line) => line.includes(key)), "应记录无效配置项: " + key);

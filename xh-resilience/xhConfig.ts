@@ -12,6 +12,9 @@ export interface ResilienceValues {
   maxAutoTurns: number;
   resumeAttempts: number;
   backupModel: string;
+  streamGuardEnabled: boolean;
+  streamFirstByteSeconds: number;
+  streamIdleSeconds: number;
 }
 
 export const NO_BACKUP_OPTION: SettingOption = { value: "", label: "不更换" };
@@ -119,6 +122,41 @@ export function resilienceSettings(modelOptions: SettingOption[]): SettingsDefin
         default: "",
         applies: "next_turn",
         env: "XH_BACKUP_MODEL",
+      },
+      {
+        key: "streamGuardEnabled",
+        label: "流式复读与参数膨胀熔断",
+        help: "模型流式输出陷入连续复读、递增字段循环或控制工具参数异常膨胀时自动中止，清理脏参数并尝试重试。环境变量：XH_STREAM_GUARD。",
+        type: "boolean",
+        default: true,
+        applies: "next_turn",
+        env: "XH_STREAM_GUARD",
+      },
+      {
+        key: "streamFirstByteSeconds",
+        label: "模型首包等待超时（秒）",
+        help: "发出请求后等待模型首个流式分片的超时秒数；超时后自动断流重试。0 表示关闭。环境变量：XH_STREAM_FIRST_BYTE_SEC。",
+        type: "number",
+        default: 180,
+        min: 0,
+        max: 1800,
+        step: 10,
+        applies: "next_turn",
+        env: "XH_STREAM_FIRST_BYTE_SEC",
+        integer: true,
+      },
+      {
+        key: "streamIdleSeconds",
+        label: "模型流式输出静默超时（秒）",
+        help: "模型已开始输出后，非工具执行期连续无新内容达到该秒数则视为半开假死，自动断流重试。0 表示关闭。环境变量：XH_STREAM_IDLE_SEC。",
+        type: "number",
+        default: 90,
+        min: 0,
+        max: 1800,
+        step: 10,
+        applies: "next_turn",
+        env: "XH_STREAM_IDLE_SEC",
+        integer: true,
       },
     ],
   };

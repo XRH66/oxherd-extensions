@@ -7,7 +7,7 @@
 | 扩展 | 作用 | 单独用 Pi 时 |
 | --- | --- | --- |
 | [pi-orchestrator](pi-orchestrator/README.md) | 任务清单与当场检查、失败处理、收尾把关、重复调用拦截 | 能用 |
-| [xh-resilience](xh-resilience/README.md) | 出错续跑、额度用完换备用模型、后台任务卡住提醒、合并唤醒 | 能用 |
+| [xh-resilience](xh-resilience/README.md) | 出错续跑、额度用完换备用模型、流式复读/膨胀熔断与静默看门狗、后台任务卡住提醒、合并唤醒 | 能用 |
 | [permission-mode](permission-mode/README.md) | 只读、逐次确认、放行三档授权，以及计划模式 | 能用 |
 | [checkpoint](checkpoint/README.md) | 改文件前留底，`/rewind` 回滚 | 能用 |
 | [fast-search](fast-search/README.md) | 只读的 `grep` 和 `find_files` 工具 | 能用 |

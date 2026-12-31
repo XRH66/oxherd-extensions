@@ -1,8 +1,8 @@
 # pi-xh-resilience
 
-> 模型出错后自动续跑、额度用完换备用模型、后台任务卡住告警、多个后台任务结束时合并唤醒。
+> 模型出错后自动续跑、额度用完换备用模型、流式复读/参数膨胀熔断与静默看门狗、后台任务卡住告警、多个后台任务结束时合并唤醒。
 >
-> Auto-resume after passing model errors, a backup model when the quota runs out, background-task stall watchdog and coalesced task wake-ups for Pi.
+> Auto-resume after passing model errors, a backup model when the quota runs out, streaming repetition/stall circuit breaker, background-task stall watchdog and coalesced task wake-ups for Pi.
 
 本扩展来自 Oxherd 桌面应用（基于 Pi 的 Windows 桌面端）。下面列的功能单独安装也能用；Oxherd 会额外读取它写的状态文件，在界面上显示。
 
@@ -12,6 +12,7 @@
   - 正在等待的续跑在重载或重启后保留；过期超过 10 分钟就不再自动发送，改为告警，请点“继续”。
   - 额度用完或次数用完时，可以换用你指定的备用模型继续，不会自动换回；没指定就停下。
   - 次数用完会记一条告警，会话不算完成。
+- 流式复读熔断与静默看门狗：流式输出陷入连续复读、递增编号 JSON 键循环或轻量控制工具参数超过 32 KB 膨胀时，主动中止当前回复、在 `context` 钩子里清洗脏 `toolCall` 参数并按出错续跑链路自动重试；同时监测首包等待超时（默认 180 秒）与非工具执行期的流中静默超时（默认 90 秒），工具执行期间自动暂停计时，并严格区分看门狗中止与用户主动停止。
 - 自动唤醒有上限：连续几轮没有进展就暂停并提醒你。后台任务跑成了、改成了文件、任务清单里又做完一项，都算有进展。
 - 后台任务卡住告警：普通 `bg_run` 任务长时间没有输出时（默认 10 分钟，`XH_BG_STALL_MINUTES`）提醒一次；输出恢复后重新计时。模型可以用 `xh_bg_expect_quiet` 声明某个任务预计会安静多久。
 - 合并唤醒：同一时间窗里结束的多个后台任务只唤醒模型一次（`XH_BG_COALESCE=off` 关闭，`XH_BG_COALESCE_MS` 调窗口，上限 15 秒）。
@@ -46,6 +47,9 @@
 | `maxAutoTurns` | `6` | 1–50 | `XH_MAX_AUTO_TURNS` | 自动唤醒上限（轮）。没有用户消息时，自动开启的轮次连续达到该值仍无进展则暂停并提醒。有进展时重新计数，累计最多为该值的 10 倍，发送任意消息后清零。 |
 | `resumeAttempts` | `3` | 0–10 | `XH_RESUME_ATTEMPTS` | 出错续跑次数。因网络中断、限流或模型服务繁忙停止后，自动续跑的最多次数。依次等待 30、60、120 秒，服务要求更长时间时以服务为准。0 表示不续跑。 |
 | `backupModel` | 空 | `provider/model` | `XH_BACKUP_MODEL` | 额度用完后的备用模型。额度用完或续跑次数用尽时，当前会话切换到该模型继续。 |
+| `streamGuardEnabled` | `true` | `true` / `false` | `XH_STREAM_GUARD` | 流式复读与参数膨胀熔断。模型流式输出陷入连续复读、递增字段循环或控制工具参数异常膨胀时自动中止，清理脏参数并尝试重试。 |
+| `streamFirstByteSeconds` | `180` | 0–1800 | `XH_STREAM_FIRST_BYTE_SEC` | 模型首包等待超时（秒）。发出请求后等待模型首个流式分片的超时秒数；超时后自动断流重试。0 表示关闭。 |
+| `streamIdleSeconds` | `90` | 0–1800 | `XH_STREAM_IDLE_SEC` | 模型流式输出静默超时（秒）。模型已开始输出后，非工具执行期连续无新内容达到该秒数则视为半开假死，自动断流重试。0 表示关闭。 |
 
 设置文件里写了的优先于环境变量。本扩展把有效值与来源写到同目录的 `xh-resilience.schema.json`。
 
@@ -55,6 +59,7 @@
 | :--- | :--- |
 | `index.ts` | 接 Pi 的事件，注册命令 |
 | `autoResume.ts`、`resumeRules.ts` | 出错续跑 |
+| `streamGuard.ts` | 流式复读/膨胀检测、首包与流中静默看门狗、脏 `toolCall` 上下文清洗 |
 | `modelErrors.ts` | 是哪一类错误、该等多久 |
 | `modelSwitch.ts` | 换用备用模型 |
 | `backgroundTasks.ts`、`bgTaskInfo.ts` | 跟踪后台任务，接管完成唤醒 |

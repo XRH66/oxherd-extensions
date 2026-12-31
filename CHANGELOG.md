@@ -2,6 +2,10 @@
 
 11 个扩展共用一个版本号。1.4.0 以前每个扩展各记各的，见各自文件夹里的 `CHANGELOG.md`。
 
+## [1.4.3] - 2026-12-31
+
+- xh-resilience：新增 `streamGuard.ts`，支持流式递增编号 JSON 键复读、周期复读与轻量控制工具 32 KB 参数膨胀熔断，首包等待（默认 180 秒）与非工具执行期流中静默（默认 90 秒）看门狗断流重试，以及 `context` 阶段自动清洗脏 `toolCall` 参数；新增 `streamGuardEnabled`、`streamFirstByteSeconds`、`streamIdleSeconds` 3 项扩展设置。
+
 ## [1.4.2] - 2026-12-29
 
 - permission-mode：只读规划（`readonly`）模式下向 `<plan_mode>` 动态注入五段式规划指引（其他模式不占上下文），`submit_plan` 新增可选参数 `context`、`reusedUtilities`、`verification`。
